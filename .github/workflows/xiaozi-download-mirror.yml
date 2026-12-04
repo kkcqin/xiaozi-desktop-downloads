@@ -1,0 +1,38 @@
+{
+  "name": "Publish verified Xiaozi installers",
+  "run-name": "xiaozi-mirror-${{ inputs.request_id }}",
+  "on": {
+    "workflow_dispatch": {
+      "inputs": {
+        "request_id": {
+          "required": true,
+          "type": "string"
+        }
+      }
+    }
+  },
+  "permissions": {
+    "contents": "write"
+  },
+  "concurrency": {
+    "group": "xiaozi-installer-mirror",
+    "cancel-in-progress": false
+  },
+  "jobs": {
+    "mirror": {
+      "runs-on": "ubuntu-latest",
+      "timeout-minutes": 30,
+      "steps": [
+        {
+          "name": "Fetch, verify and publish existing installers",
+          "env": {
+            "GH_TOKEN": "${{ github.token }}",
+            "RELEASE_ID": "468841342",
+            "ASSETS_JSON": "[{\"name\": \"xiaozi-0.4.0-mac-arm64-slim.dmg\", \"bytes\": 89544090, \"sha256\": \"be07ea606caf134478f954356c41282a6b1f0b9d51ae3356f7aebf739f87d1b6\", \"url\": \"https://984c-static-cloud1-2gtourcz08d8656e-1372465180.cos.ap-shanghai.myqcloud.com/%E5%AE%98%E7%BD%91%E9%A6%96%E9%A1%B5_v11_%E5%A4%9A%E7%8A%B6%E6%80%81%E4%BA%92%E5%8A%A8%E7%89%88/releases/0.4.0/xiaozi-0.4.0-mac-arm64-slim.dmg\"}, {\"name\": \"xiaozi-0.4.0-win-x64-slim.exe\", \"bytes\": 103048086, \"sha256\": \"6015ec2d96225a4cf4706137de320324900a95fb2d149142032cbfd24faab723\", \"url\": \"https://984c-static-cloud1-2gtourcz08d8656e-1372465180.cos.ap-shanghai.myqcloud.com/%E5%AE%98%E7%BD%91%E9%A6%96%E9%A1%B5_v11_%E5%A4%9A%E7%8A%B6%E6%80%81%E4%BA%92%E5%8A%A8%E7%89%88/releases/0.4.0/xiaozi-0.4.0-win-x64-slim.exe\"}]"
+          },
+          "run": "python3 - <<'XIAOZI_RUNNER'\n\"\"\"Executed only by the dedicated public-repository GitHub Actions runner.\"\"\"\nimport hashlib\nimport json\nimport os\nfrom pathlib import Path\nimport subprocess\nimport urllib.parse\nimport urllib.request\n\nrepo = os.environ['GITHUB_REPOSITORY']\nrelease = int(os.environ['RELEASE_ID'])\nassets = json.loads(os.environ['ASSETS_JSON'])\ntoken = os.environ['GH_TOKEN']\n\ndef api(path, method='GET'):\n    request = urllib.request.Request('https://api.github.com/' + path, method=method,\n        headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json',\n                 'User-Agent': 'xiaozi-server-publish'})\n    with urllib.request.urlopen(request, timeout=30) as response:\n        return None if response.status == 204 else json.load(response)\n\ndef digest(path):\n    result = hashlib.sha256()\n    with path.open('rb') as stream:\n        for data in iter(lambda: stream.read(1024 * 1024), b''):\n            result.update(data)\n    return result.hexdigest()\n\nfor item in assets:\n    name = item['name']\n    if Path(name).name != name or not name.endswith(('.dmg', '.exe')):\n        raise RuntimeError('Unexpected installer filename')\n    url = urllib.parse.urlsplit(item['url'])\n    if url.scheme != 'https' or url.hostname != '984c-static-cloud1-2gtourcz08d8656e-1372465180.cos.ap-shanghai.myqcloud.com':\n        raise RuntimeError('Unexpected source host')\n    expected = 'sha256:' + item['sha256']\n    release_info = api(f'repos/{repo}/releases/{release}')\n    existing = next((a for a in release_info['assets'] if a['name'] == name), None)\n    if existing:\n        if existing.get('state') == 'uploaded' and existing.get('size') == item['bytes'] and existing.get('digest') == expected:\n            print('Already verified:', name, flush=True)\n            continue\n        if existing.get('state') == 'starter' and existing.get('size') == 0:\n            api(f'repos/{repo}/releases/assets/{existing[\"id\"]}', method='DELETE')\n        else:\n            raise RuntimeError('Existing asset differs; refusing overwrite: ' + name)\n    path = Path(name)\n    print('Fetching installer from published COS source:', name, flush=True)\n    subprocess.run(['curl', '--fail', '--location', '--show-error', '--retry', '5',\n                    '--retry-delay', '3', '--retry-all-errors', '--continue-at', '-',\n                    '--connect-timeout', '20', '--max-time', '600',\n                    '--output', str(path), item['url']], check=True)\n    if path.stat().st_size != item['bytes'] or digest(path) != item['sha256']:\n        raise RuntimeError('Source checksum mismatch: ' + name)\n    print('Full SHA-256 verified; uploading within GitHub:', name, flush=True)\n    subprocess.run(['gh', 'release', 'upload', 'v0.4.0', str(path), '--repo', repo], check=True, timeout=600)\n    info = api(f'repos/{repo}/releases/{release}')\n    actual = next(a for a in info['assets'] if a['name'] == name)\n    if actual.get('size') != item['bytes'] or actual.get('digest') != expected:\n        raise RuntimeError('GitHub checksum mismatch: ' + name)\n    print('Published and verified:', name, flush=True)\nprint('Both installer assets verified. Release remains a draft until website setup completes.', flush=True)\n\nXIAOZI_RUNNER"
+        }
+      ]
+    }
+  }
+}
